@@ -1,0 +1,20 @@
+# 个人私有文件
+CLAUDE.local.md
+
+# 用户自留历史记录，不纳入项目
+对话历史记录.txt
+
+# 临时分析/测试文件
+tmp/
+__pycache__/
+*.pyc
+*.pyo
+
+# 注入时从设备拉取的实时日志快照
+svc.txt
+
+# 测试用 APK 体积过大，不纳入仓库
+*.apk
+*.apks
+*.xapk
+*.aab

@@ -1,0 +1,9 @@
+PACKAGE=com.PoxelStudios.DudeTheftAuto
+APK=D:\ai项目\监控svc\com.PoxelStudios.DudeTheftAuto.apk
+APK_SHA256=c3d2f9c912d6654b80c52c6bfbe37a45c7d1459036307e7acd7f67c5d42780f4
+APK_SIZE=394835308
+LIB_NAME=libsvchook.so
+SVC_SITES=29
+SVC_MODULES=4
+SVC_MODULE_LIST=libmid.so,libshadowhook.so,libmgc-mid.so,libnms.so
+GENERATED_AT=2026-12-21T18:27:43+08:00
