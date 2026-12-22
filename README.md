@@ -404,7 +404,22 @@ Dobby：              被 hook 的函数入口及其调用者，不是 syscall �
 - `提取日志.bat`：把设备 `/data/local/tmp/svc/svc.txt` 拉到项目根目录 `svc.txt`，可在应用运行期间多次执行。
 - 内核不支持 `user_notif` 或需要对照旧版行为时，设置 `SVCHOOK_FORCE_LEGACY=1` 强制使用 `libsvchook.so`。
 - 多设备时用 `ANDROID_SERIAL=设备序列号` 指定设备。
-- `上传.bat [提交说明]`：`git add -A` → 中文提交说明 → `git commit` → `git push`（首次无上游时尝试 `git push -u origin HEAD`）。未提供提交说明时会交互式询问，直接回车默认“更新项目代码”。
+- `上传.bat [提交说明]`：`git add -A` → 中文提交说明 → `git commit` → **先推 Gitee，再推 GitHub**。未提供提交说明时会交互式询问，直接回车默认“更新项目代码”。Gitee 失败不会中断，仍会继续尝试 GitHub，最后统一提示哪一端需要重试。
+- `下载.bat`：**先从 Gitee 拉取合并，再从 GitHub 拉取合并**。工作区有未提交改动时会直接停止并提示，避免合并冲突；某一端拉取失败时会继续尝试另一端。
 - `下载.bat [git地址]`：已有仓库时执行 `git pull --rebase`；当前目录不是 git 仓库时会要求输入 git 地址，初始化 remote 并尝试检出远端默认分支（main/master）。
 - `.gitignore` 已排除：`CLAUDE.local.md`、`对话历史记录.txt`、`tmp/`、`__pycache__/`、`svc.txt`、`*.apk`/`*.apks`/`*.xapk`/`*.aab`。测试 APK 因体积过大不纳入仓库。
-- 当前仓库已配置 Gitee 远端：`git@gitee.com:wesleyxu123/monitor_svc.git`；之后每次改动可用 `上传.bat` 提交推送。
+
+## 双平台同步（Gitee + GitHub）
+
+仓库同时推送到两个平台：
+
+| 平台 | remote | 地址 |
+| --- | --- | --- |
+| Gitee | `origin` | https://gitee.com/wesleyxu123/monitor_svc.git |
+| GitHub | `github` | https://github.com/350030173/svcseccomp.git |
+
+两个平台的 `main` 分支始终保持同一个提交。
+
+- Gitee 走 HTTPS（使用本机已保存的凭据）；GitHub 走 SSH（使用本机 SSH 密钥，已认证为 `350030173`）。
+- 两个脚本都会自动检查远端是否存在，缺失时自动补上，克隆到新机器也能直接用。
+- 本仓库体积很小（< 1 MB），无大文件限制问题，无需 Git LFS。
