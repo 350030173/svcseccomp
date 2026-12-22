@@ -3,70 +3,81 @@ setlocal EnableExtensions
 chcp 65001 >nul
 cd /d "%~dp0"
 
+rem ============================================================
+rem   下载：先从 Gitee 拉取，再从 GitHub 拉取
+rem ============================================================
+
 where git >nul 2>nul
 if errorlevel 1 goto :no_git
 git rev-parse --is-inside-work-tree >nul 2>nul
-if not errorlevel 1 goto :existing
+if errorlevel 1 goto :no_repo
 
-rem 不是 git 仓库：允许用参数或交互输入 git 地址来初始化。
-set "URL=%~1"
-if not defined URL set /p "URL=当前目录不是 git 仓库，请输入 git 地址（直接回车取消）: "
-if not defined URL goto :cancel
+call :ensure_remote origin https://gitee.com/wesleyxu123/monitor_svc.git
+call :ensure_remote github git@github.com:350030173/svcseccomp.git
 
-echo [1/4] 初始化仓库并配置远端 ...
-git init
-if errorlevel 1 goto :fail
-git remote add origin "%URL%"
-if errorlevel 1 goto :fail
+git diff --quiet >nul 2>nul
+if errorlevel 1 goto :dirty
+git diff --cached --quiet >nul 2>nul
+if errorlevel 1 goto :dirty
 
-echo [2/4] 拉取远端内容 ...
-git fetch origin
-if errorlevel 1 goto :fetch_fail
-git remote set-head origin -a >nul 2>nul
-set "BR="
-for /f "delims=" %%B in ('git symbolic-ref --short refs/remotes/origin/HEAD 2^>nul') do set "BR=%%B"
-if defined BR set "BR=%BR:origin/=%"
-if not defined BR set "BR=main"
+echo ---- Gitee (origin) ----
+git fetch origin --prune
+if errorlevel 1 goto :gitee_fail
+git merge --no-edit origin/main
+if errorlevel 1 goto :gitee_merge_fail
+echo [成功] Gitee 已更新。
+goto :gitee_ok
 
-echo [3/4] 检出分支 %BR% ...
-git checkout -B %BR% origin/%BR%
-if errorlevel 1 goto :try_master
-goto :pulled
+:gitee_fail
+echo [失败] Gitee 拉取失败（网络问题）。
+echo        仍会继续尝试 GitHub。
+goto :pull_github
 
-:try_master
-echo [提示] 没有 origin/%BR%，尝试 origin/master ...
-git checkout -B master origin/master
-if errorlevel 1 goto :checkout_fail
-goto :pulled
+:gitee_merge_fail
+echo [失败] 合并 Gitee 更新时有冲突，已中止。
+echo        请手动处理：git status   然后 git merge --abort
+goto :fail
 
-:existing
-echo [1/2] 拉取远端更新 ...
-git pull --rebase
-if errorlevel 1 goto :pull_fail
+:gitee_ok
 
-:pulled
+:pull_github
+echo.
+echo ---- GitHub (github) ----
+git fetch github --prune
+if errorlevel 1 goto :github_fail
+git merge --no-edit github/main
+if errorlevel 1 goto :github_merge_fail
+echo [成功] GitHub 已更新。
+echo.
 echo [完成] 下载/更新成功。
 git status --short
 goto :done
 
-:cancel
-echo [取消] 未输入 git 地址。
+:github_fail
+echo [失败] GitHub 拉取失败（网络问题）。
+echo        稍后可单独重试：git fetch github && git merge github/main
+goto :fail
+
+:github_merge_fail
+echo [失败] 合并 GitHub 更新时有冲突，已中止。
+echo        请手动处理：git status   然后 git merge --abort
+goto :fail
+
+:dirty
+echo [错误] 工作区有未提交的改动，为避免冲突已停止。
+echo 请先运行 上传.bat 提交，或自行处理后再试。
+git status --short
 goto :fail
 
 :no_git
 echo [错误] PATH 中找不到 git。
 goto :fail
 
-:fetch_fail
-echo [错误] 无法从远端 %URL% 获取内容，请检查地址、网络和权限。
-goto :fail
-
-:checkout_fail
-echo [错误] 无法检出远端默认分支，请检查仓库默认分支名称。
-goto :fail
-
-:pull_fail
-echo [错误] git pull --rebase 失败，可能本地有未提交改动或冲突。
+:no_repo
+echo [错误] 当前目录不是 git 仓库。
+echo 请手动克隆后重试：
+echo    git clone https://gitee.com/wesleyxu123/monitor_svc.git
+echo    git remote add github git@github.com:350030173/svcseccomp.git
 goto :fail
 
 :fail
@@ -76,3 +87,11 @@ exit /b 1
 :done
 if not defined SVCHOOK_NO_PAUSE pause
 exit /b 0
+
+rem 确保远端存在，不存在则添加。
+:ensure_remote
+git remote get-url %1 >nul 2>nul
+if not errorlevel 1 goto :eof
+git remote add %1 %2
+if errorlevel 1 echo [提示] 添加远端 %1 失败，请手动执行：git remote add %1 %2
+goto :eof
