@@ -298,6 +298,61 @@ D:\Python313\python.exe svcscan.py 目标.apk --max-depth 12 --all-svc
 7. 每个进程最多打印 20000 条调用日志，达到上限后跳板切到快路径（不再打印）；
 8. 直连 syscall 也由 `svchook_trampoline.S` 的 `svchook_raw_syscall6` 汇编函数完成；C 只负责 maps 解析、路径解码和日志格式化。
 
+## seccomp、stackplz、svchook 与 Dobby 的区别
+
+本项目实际只使用两套实现：**seccomp 模式**和**旧版 svchook 模式**；没有集成 stackplz 或 Dobby。下面把 stackplz、Dobby 作为同类/相邻工具对比，便于判断什么时候该用哪种手段。
+
+### 机制定位
+
+| 方案 | 所在层级/机制 | 本项目使用 | 修改目标代码 | 覆盖范围 | 主要能力 |
+|---|---|---|---|---|---|
+| **seccomp** | 内核 seccomp 过滤（cBPF）+ `USER_NOTIF`，本项目的 supervisor 在用户态接通知 | 默认模式 | 否 | 当前白名单系统调用（“文件”分类 45 个）；被注入进程及其后续线程 | 入口参数、直接触发 IP→`so`/offset、最多 2 个 C 字符串；无返回值、无调用栈 |
+| **svchook** | 用户态指令级 inline hook：把目标 `.so` 的 `svc #0` 改成跳转跳板 | 旧版回退模式 | 是，仅扫描表里的 svc 站点 | 当前 29 个 AArch64 站点、4 个模块；不含 libc 内调用 | 系统调用参数、`path1/path2`、返回值；无调用栈 |
+| **stackplz** | 外部 eBPF 探针追踪（tracepoint/uprobe/硬件断点等） | 否，独立工具 | syscall trace 模式不改目标代码；uprobe/硬件断点另算 | 可按包名/PID 选择 syscall，支持已有线程和外部观测 | 参数与结构体、调用栈、寄存器、返回值（syscall 配置可按 enter/exit 读取）、uprobe/硬件断点 |
+| **Dobby** | 用户态函数级 inline hook 框架 | 否，通用库 | 是，修改函数入口 prologue 并建跳板 | 需要你指定函数地址/符号；不是系统调用监控器 | 函数参数和返回值；直接 `svc` 不会经过被 hook 的 libc 函数 |
+
+补充：
+
+- seccomp 的 `so=`/`offset=` 不是 seccomp 自动解析的，而是本项目的 logger 用通知里的 `instruction_pointer` 查 `/proc/self/maps` 换算出来的；AArch64 上 IP 位于 `svc` 后一条指令，所以库内减 4。
+- 这个 `so` 是**直接执行 `svc` 的指令所在模块**，不是调用栈。应用通过 libc 的 `openat` 打开文件时，日志是 `so=libc.so`，不会自动出现更上层的应用 `.so`；只有 APK 自己写裸 `svc` 时才会显示该 APK 模块。
+- svchook 也是直接指令位置的来源，不是调用栈；并且只覆盖扫描表并实际执行到的 svc 站点，libc 内部的 `openat/read/close` 不在它的记录范围。
+- Dobby 通常 hook 函数入口，适合拦截“某个 C 函数被谁调用、参数和返回值是什么”；它不安装系统调用过滤器，不提供 seccomp 白名单语义，也不覆盖裸 `svc`。
+- stackplz 默认的 syscall trace 只打印系统调用和参数，**不默认打印调用者 `.so` 或调用栈**；需要加 `--stack`。`--mstack` 是不带符号的简易堆栈回溯，排查“哪个 `.so` 调用”时应使用 `--stack`。官方选项见 <https://github.com/SeeFlowerX/stackplz>。
+
+stackplz 是 root 工具，官方说明要求 root 且内核通常为 5.10+（部分 4.1x 内核只有受限的硬件断点能力）；它从外部用 eBPF 观测目标，不需要向目标进程注入本项目的监控库。Dobby 是函数级 inline hook 框架，官方说明见 <https://github.com/jmpews/Dobby>。
+
+### 定位“哪个 .so 调用”的差别
+
+```text
+seccomp/svchook 记录：直接执行 svc 的 .so + 地址
+stackplz --stack：   调用栈（通常可看到库/符号，具体取决于符号和栈回溯）
+Dobby：              被 hook 的函数入口及其调用者，不是 syscall 入口
+```
+
+对 stackplz 默认只看到 syscall 的情况，可以尝试：
+
+```bash
+./stackplz --name <包名> -s file --stack
+```
+
+需要寄存器和更深堆栈时，可按工具版本加入 `--regs`、`--stack-size`（默认 8192 字节，最大 65528）。`--stack` 给出的是调用链，通常足以判断“哪个上层 `.so` 走了这条系统调用”；如果要像本项目 seccomp 一样拿到**系统调用指令本身的精确地址**，需要看寄存器/栈顶的 PC 并按 maps 换算，或保留 seccomp 的 IP 日志。栈回溯遇到 strip 库、JIT 或自定义栈帧时可能不完整；seccomp 的直接 IP 不依赖栈回溯。
+
+### 用户态检测面
+
+三种实现/工具在目标进程内的痕迹不同，但当前项目**没有做隐藏**，目标应用只要检查足够全面都能发现：
+
+- **seccomp（本项目）**：目标代码页不变，纯代码完整性检查通常发现不了；但 `/proc/self/maps` 有监控库，进程有两个额外 supervisor/logger 线程，另外有 seccomp 监听 fd（项目会 dup 到高 fd）、`/proc/self/status` 的 seccomp 过滤器计数、初始环境中的 `LD_PRELOAD` 等可被检查。Linux 上还可在权限允许时通过 ptrace 读取 seccomp BPF。
+- **svchook**：每个 svc 站点的 4 字节指令被改成跳转，应用对自己的 `.so` 做内存/磁盘比对或整段哈希即可发现；跳板是匿名可执行页，watcher 线程名是 `SvcHookWatch`，库也出现在 maps 中。只检查 libc 函数入口的简单检测抓不到它，但检查目标 `.so` 代码或全可执行映射会抓到。
+- **Dobby**：函数入口 prologue 被改并建立跳板，函数入口校验、代码区哈希、可执行匿名映射检查都可能发现；动态加载时库名/模块也可见，静态链接则仍会留下代码补丁和跳板。
+- **stackplz**：syscall trace 基于 eBPF，目标进程没有额外的监控库、seccomp 过滤器或跳板，目标自身的代码完整性/maps/线程/fd 检查通常看不到；但 stackplz 需要 root，目标若检测 root/Magisk 就已经暴露运行环境。uprobe 会在函数处安装断点，硬件断点使用调试寄存器，这三种模式的检测面不同。
+
+### 选型建议
+
+- 需要**精确知道哪个 `.so` 的哪个 svc 地址触发了哪个系统调用**，并做成可自动注入、落盘的监控：用本项目的 seccomp 模式。
+- 需要**查看上层调用链、结构体参数或寄存器**：用 stackplz 并开启 `--stack`；它更适合分析，不适合作为本项目这种进程内自动监控库。
+- 需要**拦截某个具体函数的参数/返回值**：考虑 Dobby；但它不是 syscall 层监控，直接 `svc` 会绕过。
+- 需要**返回值且内核不支持 `user_notif`**：使用本项目旧版 svchook；它只覆盖 APK 内扫描出的 svc 站点。
+
 ## 测试案例
 
 测试 APK：`com.PoxelStudios.DudeTheftAuto.apk`（包名 `com.PoxelStudios.DudeTheftAuto`，版本 0.9.1.2，SHA256 `c3d2f9c912d6654b80c52c6bfbe37a45c7d1459036307e7acd7f67c5d42780f4`，与手机已安装的 `base.apk` 一致）。
